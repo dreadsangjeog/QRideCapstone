@@ -10,6 +10,9 @@ import android.location.GnssStatus
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -48,7 +51,11 @@ class RideGpsBridge(
     messenger: BinaryMessenger,
 ) : EventChannel.StreamHandler {
     private val channel = EventChannel(messenger, CHANNEL)
+    private val linkChannel = EventChannel(messenger, LINK_CHANNEL)
     private val methods = MethodChannel(messenger, METHOD_CHANNEL)
+    private val connectivity =
+        context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    private val poster = RideNetPoster(context)
     private val locationManager =
         context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -61,7 +68,18 @@ class RideGpsBridge(
     private var events: EventChannel.EventSink? = null
 
     @Volatile
+    private var linkEvents: EventChannel.EventSink? = null
+
+    @Volatile
     private var tracking = false
+
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile
+    private var offline = false
+    @Volatile
+    private var linkPolling = false
+    @Volatile
+    private var gotFix = false
 
     private val listeners = mutableListOf<LocationListener>()
     private var fusedClient: FusedLocationProviderClient? = null
@@ -111,8 +129,49 @@ class RideGpsBridge(
         }
     }
 
+    /** Backup for phones that do not deliver a network callback until QRide is open. */
+    private val linkPoll = object : Runnable {
+        override fun run() {
+            if (!linkPolling) return
+            noteNetwork()
+            if (linkPolling) gpsHandler.postDelayed(this, LINK_POLL_MS)
+        }
+    }
+
+    private val recoverLink = Runnable {
+        if (!offline || !hasInternet()) return@Runnable
+        offline = false
+        val current = connectivity.activeNetwork
+        if (current != null) {
+            poster.network = current
+            bindProcess(current)
+        }
+        // Do not remove the fused listener. A replacement started while QRide
+        // is closed is ignored, and the old one would already be gone.
+        val quiet = SystemClock.elapsedRealtime() - lastDeliveredAt > NUDGE_AFTER_MS
+        if (quiet) refreshRequest()
+        Log.d(TAG, "Internet back — nudging ride GPS")
+        nudge()
+        poster.catchUp()
+        val sink = linkEvents ?: return@Runnable
+        try {
+            sink.success("up")
+        } catch (error: Exception) {
+            Log.w(TAG, "link event dropped", error)
+        }
+    }
+
     init {
         channel.setStreamHandler(this)
+        linkChannel.setStreamHandler(object : EventChannel.StreamHandler {
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
+                linkEvents = events
+            }
+
+            override fun onCancel(arguments: Any?) {
+                linkEvents = null
+            }
+        })
         methods.setMethodCallHandler { call, result ->
             when (call.method) {
                 "nudge" -> {
@@ -152,6 +211,8 @@ class RideGpsBridge(
         } else {
             acquireWakeLock()
         }
+        watchNetwork()
+        poster.start()
         pending?.let { payload ->
             mainHandler.post {
                 if (this.events === events) {
@@ -174,12 +235,16 @@ class RideGpsBridge(
     fun dispose() {
         synchronized(lock) {
             events = null
+            linkEvents = null
             pending = null
             gpsHandler.removeCallbacks(watch)
             stopProviders()
             releaseWakeLock()
         }
+        stopNetworkWatch()
+        poster.quit()
         channel.setStreamHandler(null)
+        linkChannel.setStreamHandler(null)
         methods.setMethodCallHandler(null)
         gpsThread.quitSafely()
     }
@@ -234,6 +299,9 @@ class RideGpsBridge(
                     Log.w(TAG, "Fused updates rejected", error)
                     gpsHandler.post {
                         synchronized(lock) {
+                            // A listener that already delivered must stay. Removing
+                            // it and opening another while QRide is closed is ignored.
+                            if (gotFix) return@post
                             if (usingFused && !legacyOn) {
                                 val current = fusedClient
                                 try {
@@ -438,6 +506,8 @@ class RideGpsBridge(
             "time" to location.time,
         )
         pending = payload
+        gotFix = true
+        poster.noteFix(location)
         if (events == null) return
         mainHandler.post {
             try {
@@ -522,6 +592,147 @@ class RideGpsBridge(
         }
     }
 
+    private fun watchNetwork() {
+        if (networkCallback != null) return
+        offline = !hasInternet()
+        if (!offline) {
+            poster.network = connectivity.activeNetwork
+            connectivity.activeNetwork?.let { bindProcess(it) }
+        }
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                scheduleRecover()
+            }
+
+            override fun onCapabilitiesChanged(
+                network: Network,
+                caps: NetworkCapabilities,
+            ) {
+                val online = caps.hasCapability(
+                    NetworkCapabilities.NET_CAPABILITY_INTERNET,
+                ) && !caps.hasCapability(
+                    NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL,
+                )
+                mainHandler.post {
+                    if (online) scheduleRecover() else markOffline()
+                }
+            }
+
+            override fun onLost(network: Network) {
+                mainHandler.post {
+                    mainHandler.removeCallbacks(recoverLink)
+                    if (!hasInternet()) markOffline()
+                }
+            }
+        }
+        try {
+            connectivity.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+        } catch (error: Exception) {
+            Log.w(TAG, "network watch failed", error)
+        }
+        gpsHandler.removeCallbacks(linkPoll)
+        linkPolling = true
+        gpsHandler.post(linkPoll)
+    }
+
+    private fun scheduleRecover() {
+        mainHandler.post {
+            if (!offline) return@post
+            mainHandler.removeCallbacks(recoverLink)
+            recoverLink.run()
+        }
+    }
+
+    private fun stopNetworkWatch() {
+        linkPolling = false
+        gpsHandler.removeCallbacks(linkPoll)
+        mainHandler.removeCallbacks(recoverLink)
+        bindProcess(null)
+        val callback = networkCallback ?: return
+        networkCallback = null
+        try {
+            connectivity.unregisterNetworkCallback(callback)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun noteNetwork() {
+        val current = connectivity.activeNetwork
+        val online = current != null && networkLooksOnline(current)
+        if (online && current != null) {
+            val previous = poster.network
+            poster.network = current
+            val switched = previous != null && previous != current
+            if (offline || switched || previous == null) {
+                mainHandler.post {
+                    if (offline) {
+                        recoverLink.run()
+                    } else {
+                        poster.network = current
+                        bindProcess(current)
+                        if (!switched) return@post
+                        val quiet =
+                            SystemClock.elapsedRealtime() - lastDeliveredAt > NUDGE_AFTER_MS
+                        if (quiet) refreshRequest()
+                        nudge()
+                        poster.catchUp()
+                    }
+                }
+            }
+        } else if (!offline || poster.network != null) {
+            mainHandler.post { markOffline() }
+        }
+    }
+
+    private fun markOffline() {
+        offline = true
+        poster.network = null
+        bindProcess(null)
+    }
+
+    private fun bindProcess(network: Network?) {
+        try {
+            connectivity.bindProcessToNetwork(network)
+        } catch (error: Exception) {
+            Log.w(TAG, "bind network failed", error)
+        }
+    }
+
+    /**
+     * Asks fused for updates again without removing the current registration.
+     * Removing it first is what left GPS dead until QRide was opened.
+     */
+    @SuppressLint("MissingPermission")
+    private fun refreshRequest() {
+        if (!tracking || !hasLocationPermission()) return
+        val client = fusedClient
+        if (client != null && usingFused) {
+            try {
+                val request = fusedRequest()
+                client.requestLocationUpdates(request, gpsExecutor, fusedCallback)
+                client.requestLocationUpdates(request, locationPendingIntent())
+                Log.d(TAG, "Refreshed fused request")
+            } catch (error: Exception) {
+                Log.w(TAG, "refresh request failed", error)
+            }
+            return
+        }
+        if (!legacyOn) startLegacy()
+    }
+
+    private fun hasInternet(): Boolean {
+        val network = connectivity.activeNetwork ?: return false
+        return networkLooksOnline(network)
+    }
+
+    private fun networkLooksOnline(network: Network): Boolean {
+        val caps = connectivity.getNetworkCapabilities(network) ?: return false
+        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return false
+        if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)) return false
+        return true
+    }
+
     private fun stopProviders() {
         tracking = false
         usingFused = false
@@ -597,6 +808,7 @@ class RideGpsBridge(
 
     companion object {
         const val CHANNEL = "com.qride.demo/ride_gps"
+        const val LINK_CHANNEL = "com.qride.demo/ride_link"
         const val METHOD_CHANNEL = "com.qride.demo/ride_gps_ctl"
         const val ACTION_LOCATION = "com.qride.demo.action.RIDE_LOCATION"
         private const val TAG = "QRideGps"
@@ -604,6 +816,7 @@ class RideGpsBridge(
         private const val INTERVAL_MS = 2000L
         private const val MIN_INTERVAL_MS = 1000L
         private const val WATCH_MS = 10_000L
+        private const val LINK_POLL_MS = 250L
         private const val NUDGE_AFTER_MS = 20_000L
     }
 }

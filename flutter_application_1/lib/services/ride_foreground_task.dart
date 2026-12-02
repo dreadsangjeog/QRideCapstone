@@ -39,6 +39,9 @@ class RideForegroundTask {
   static const _kRefreshToken = 'qride_refresh_token';
   static const _kMode = 'qride_mode';
   static const _kFixAt = 'qride_fix_at';
+  static const _kApiUrl = 'qride_api_url';
+  static const _kApiKey = 'qride_api_key';
+  static const _kUploadedAt = 'qride_uploaded_at';
 
   /// Service is up, but GPS stays off until staff approve.
   static const modeWait = 'wait';
@@ -324,6 +327,14 @@ class RideForegroundTask {
     await FlutterForegroundTask.saveData(key: _kRentalId, value: rentalId);
     await FlutterForegroundTask.saveData(key: _kUserId, value: userId);
     await FlutterForegroundTask.saveData(key: _kMode, value: mode);
+    await FlutterForegroundTask.saveData(
+      key: _kApiUrl,
+      value: SupabaseConfig.effectiveUrl,
+    );
+    await FlutterForegroundTask.saveData(
+      key: _kApiKey,
+      value: SupabaseConfig.effectiveAnonKey,
+    );
     final saved = await FlutterForegroundTask.getData<String>(
       key: _kAccessToken,
     );
@@ -355,6 +366,7 @@ class RideLocationTaskHandler extends TaskHandler {
   bool _sharing = false;
   bool _busy = false;
   bool _shareQueued = false;
+  DateTime? _busySince;
   bool _watchBusy = false;
   bool _promoting = false;
   DateTime? _lastWatchAt;
@@ -368,11 +380,18 @@ class RideLocationTaskHandler extends TaskHandler {
   double? _compassHeading;
   DateTime? _compassAt;
   StreamSubscription<Position>? _gpsSub;
+  StreamSubscription<void>? _linkSub;
   StreamSubscription<CompassReading>? _compassSub;
   final RideFixGate _gate = RideFixGate();
 
-  /// Consecutive 401/403 responses → rental ended or session dead; stop FGS.
+  /// A failed upload must not stop the service. Internet comes back on its
+  /// own, and a new GPS request is ignored until QRide is opened.
   int _denyStreak = 0;
+
+  /// The last point may be uploaded once after a failed share, even if the
+  /// chip has been quiet. Cleared on the next success so a dead chip does
+  /// not keep painting a fresh pin.
+  bool _catchUp = false;
 
   Future<String?>? _refreshing;
   DateTime? _lastRideCheckAt;
@@ -388,6 +407,17 @@ class RideLocationTaskHandler extends TaskHandler {
 
   @override
   Future<void> onStart(DateTime timestamp, TaskStarter starter) async {
+    _watchLink();
+    // The rental notice reads these after QRide is gone. The UI also saves
+    // them, and this copy covers a service restart that never opens the app.
+    await FlutterForegroundTask.saveData(
+      key: RideForegroundTask._kApiUrl,
+      value: SupabaseConfig.effectiveUrl,
+    );
+    await FlutterForegroundTask.saveData(
+      key: RideForegroundTask._kApiKey,
+      value: SupabaseConfig.effectiveAnonKey,
+    );
     await _loadPersisted();
     if (!_sharing) {
       await _watchApproval();
@@ -400,6 +430,7 @@ class RideLocationTaskHandler extends TaskHandler {
 
   @override
   void onRepeatEvent(DateTime timestamp) {
+    _releaseStuckShare();
     if (!_sharing) {
       unawaited(_watchApproval());
       return;
@@ -414,8 +445,21 @@ class RideLocationTaskHandler extends TaskHandler {
     _listenGen++;
     await _gpsSub?.cancel();
     _gpsSub = null;
+    await _linkSub?.cancel();
+    _linkSub = null;
     await _compassSub?.cancel();
     _compassSub = null;
+  }
+
+  /// A share that never finishes blocks every later upload. The phone then
+  /// looks delayed until QRide is opened and the service starts clean.
+  void _releaseStuckShare() {
+    final since = _busySince;
+    if (!_busy || since == null) return;
+    if (DateTime.now().difference(since) < const Duration(seconds: 15)) return;
+    _busy = false;
+    _busySince = null;
+    _catchUp = true;
   }
 
   @override
@@ -576,9 +620,8 @@ class RideLocationTaskHandler extends TaskHandler {
     return _fetchRental(rentalId, refreshed);
   }
 
-  /// Stops the service once staff end the ride. Refused uploads also stop it,
-  /// but nothing is uploaded while GPS is quiet, such as indoors after the
-  /// bike is returned.
+  /// Stops the service once staff end the ride. A failed upload does not:
+  /// the phone retries that on its own when internet returns.
   Future<void> _checkRide() async {
     if (_rideCheckBusy) return;
     _rideCheckBusy = true;
@@ -690,6 +733,33 @@ class RideLocationTaskHandler extends TaskHandler {
       // ignore: avoid_print
       print('[RideFgTask] compass unavailable: $e');
     }
+  }
+
+  void _watchLink() {
+    _linkSub ??= RideGpsEvents.linkRestored().listen(
+      (_) {
+        unawaited(_onLinkRestored());
+      },
+      onError: (Object e) {
+        // ignore: avoid_print
+        print('[RideFgTask] link watch failed: $e');
+      },
+    );
+  }
+
+  /// Internet is back. Upload the last point and ask the existing listener
+  /// for a fresh one. Do not register GPS again: that request is dropped
+  /// while QRide is closed.
+  Future<void> _onLinkRestored() async {
+    if (!_sharing) return;
+    _catchUp = true;
+    _denyStreak = 0;
+    if (_gpsSub == null) {
+      await _listenGps();
+    } else {
+      await RideGpsEvents.nudge();
+    }
+    await _shareLatest();
   }
 
   /// One GPS subscription for the whole ride. It is not replaced when the
@@ -822,8 +892,10 @@ class RideLocationTaskHandler extends TaskHandler {
     final fixAt = _lastFixAt;
     final live = fixAt != null &&
         DateTime.now().difference(fixAt) <= const Duration(seconds: 45);
-    // One cached seed is allowed. After that, only live GPS keeps sharing.
-    if (!live && _lastUploadAt != null) return;
+    // One cached seed is allowed. After a failed upload, one more send of
+    // the last point is allowed so the pin moves when internet returns
+    // before the next satellite fix. A quiet chip does not keep sending.
+    if (!live && _lastUploadAt != null && !_catchUp) return;
 
     final uploaded = _lastUploadAt;
     if (uploaded != null &&
@@ -832,6 +904,7 @@ class RideLocationTaskHandler extends TaskHandler {
     }
 
     _busy = true;
+    _busySince = DateTime.now();
     try {
       final heading = _headingFor(pos);
       var result = await _upsertLocation(
@@ -857,6 +930,7 @@ class RideLocationTaskHandler extends TaskHandler {
 
       if (result == _UpsertResult.ok) {
         _denyStreak = 0;
+        _catchUp = false;
         _lastUploadAt = DateTime.now();
         // ignore: avoid_print
         print(
@@ -871,27 +945,33 @@ class RideLocationTaskHandler extends TaskHandler {
           'heading': heading,
           'at': DateTime.now().toUtc().toIso8601String(),
         });
+        unawaited(
+          FlutterForegroundTask.saveData(
+            key: RideForegroundTask._kUploadedAt,
+            value: DateTime.now().millisecondsSinceEpoch.toString(),
+          ),
+        );
         return;
       }
 
       if (result == _UpsertResult.forbidden ||
           result == _UpsertResult.unauthorized) {
         _denyStreak++;
-        if (_denyStreak >= 2) {
-          // ignore: avoid_print
-          print('[RideFgTask] stopping — rental ended or auth rejected');
-          FlutterForegroundTask.sendDataToMain({
-            'stopped': true,
-            'reason': 'denied',
-          });
-          await FlutterForegroundTask.stopService();
-        }
+        _catchUp = true;
+        // ignore: avoid_print
+        print('[RideFgTask] share refused ($_denyStreak): $result');
+        // Leave the service up. Two refused uploads used to stop it, so a
+        // blip looked like GPS had died until the rider opened QRide.
+        return;
       }
+      _catchUp = true;
     } catch (e) {
+      _catchUp = true;
       // ignore: avoid_print
       print('[RideFgTask] share failed: $e');
     } finally {
       _busy = false;
+      _busySince = null;
       if (_shareQueued && _rentalId != null) {
         _shareQueued = false;
         unawaited(_shareLatest());

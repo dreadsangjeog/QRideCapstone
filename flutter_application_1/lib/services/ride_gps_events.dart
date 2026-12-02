@@ -8,10 +8,16 @@ import 'package:geolocator/geolocator.dart';
 /// started then is ignored until the app is open again.
 class RideGpsEvents {
   static const _channel = EventChannel('com.qride.demo/ride_gps');
+  static const _link = EventChannel('com.qride.demo/ride_link');
   static const _control = MethodChannel('com.qride.demo/ride_gps_ctl');
 
   static Stream<Position> positions() {
     return _channel.receiveBroadcastStream().map(_toPosition);
+  }
+
+  /// Fires after the phone's internet returns. The ride listener is not replaced.
+  static Stream<void> linkRestored() {
+    return _link.receiveBroadcastStream().map((_) {});
   }
 
   /// Asks Android for one fresh point without dropping the ride listener.

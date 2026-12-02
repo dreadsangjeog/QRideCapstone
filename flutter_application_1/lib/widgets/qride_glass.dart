@@ -234,7 +234,9 @@ class AdminSeasonToggle extends StatelessWidget {
             }
           },
           icon: Icon(
-            summer ? Icons.ac_unit_rounded : Icons.wb_sunny_rounded,
+            // A sun here matches the light-mode button. The park is the
+            // summer login scene; the snowflake is the winter one.
+            summer ? Icons.ac_unit_rounded : Icons.park_rounded,
             color: color,
           ),
         );
