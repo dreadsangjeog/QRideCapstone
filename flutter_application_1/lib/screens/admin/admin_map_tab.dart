@@ -20,9 +20,18 @@ part 'admin_map_models.dart';
 part 'admin_map_widgets.dart';
 
 class AdminMapTab extends StatefulWidget {
-  const AdminMapTab({super.key, required this.repo});
+  const AdminMapTab({
+    super.key,
+    required this.repo,
+    this.reportsOffline = true,
+  });
 
   final AdminRepository repo;
+
+  /// Whether this tab sends the "rider location not updating" alert itself.
+  /// False once the database sends it, which also covers the other tabs and
+  /// a closed admin site.
+  final bool reportsOffline;
 
   @override
   State<AdminMapTab> createState() => _AdminMapTabState();
@@ -286,6 +295,7 @@ class _AdminMapTabState extends State<AdminMapTab> {
   }
 
   void _notifyNewlyOffline() {
+    if (!widget.reportsOffline) return;
     for (final r in _riders) {
       if (_signalFor(r) != _RiderSignal.lost) {
         _offlineNotified.remove(r.rentalId);

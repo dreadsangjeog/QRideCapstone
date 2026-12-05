@@ -487,15 +487,24 @@ String extendErrorText(Object error) {
   return 'Could not extend: ${friendlyNetworkError(error)}';
 }
 
+/// Extending by this much or more shows the pay-in-full reminder.
+const kExtendReminderMinutes = 60;
+
 class ExtendTimeSheet extends StatefulWidget {
   const ExtendTimeSheet({
+    super.key,
     required this.currentPlannedMinutes,
     required this.ratePerHour,
+    this.extendedMinutes = 0,
     this.approvedAt,
     this.history = const [],
   });
 
+  /// Whole booked time now: base time plus anything already added.
   final int currentPlannedMinutes;
+
+  /// The part of [currentPlannedMinutes] that earlier extensions added.
+  final int extendedMinutes;
   final double ratePerHour;
   final DateTime? approvedAt;
   final List<HourlyRateChange> history;
@@ -518,25 +527,21 @@ class _ExtendTimeSheetState extends State<ExtendTimeSheet> {
 
   Future<void> _confirmExtend() async {
     final minutes = _extraMinutes;
-    final cost = formatPeso(_extraCost);
+    final extended = widget.extendedMinutes.clamp(
+      0,
+      widget.currentPlannedMinutes,
+    );
+    final end = widget.approvedAt?.add(Duration(minutes: _newTotalMinutes));
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Extend by $minutes min?'),
-        content: Text(
-          'The total for this $minutes min is $cost. '
-          'Your booked time becomes $_bookedLabel.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Go back'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Confirm'),
-          ),
-        ],
+      builder: (ctx) => _ExtendConfirmDialog(
+        baseMinutes: widget.currentPlannedMinutes - extended,
+        extendedMinutes: extended,
+        extraMinutes: minutes,
+        newBookedMinutes: _newTotalMinutes,
+        newEnd: end,
+        extraCost: _extraCost,
+        newAmountDue: _chargeFor(_newTotalMinutes),
       ),
     );
     if (ok == true && mounted) Navigator.of(context).pop(minutes);
@@ -551,33 +556,27 @@ class _ExtendTimeSheetState extends State<ExtendTimeSheet> {
     return '${hours}h ${rest}m';
   }
 
-  double get _extraCost {
-    final history = widget.history;
+  /// Charge for a booking of [minutes], at the fees in effect across it.
+  double _chargeFor(int minutes) {
     final start = widget.approvedAt;
-    if (history.isEmpty || start == null) {
-      return roundPeso((_newTotalMinutes / 60.0) * widget.ratePerHour) -
-          roundPeso(
-            (widget.currentPlannedMinutes / 60.0) * widget.ratePerHour,
-          );
+    if (widget.history.isEmpty || start == null) {
+      return roundPeso((minutes / 60.0) * widget.ratePerHour);
     }
-    final now = DateTime.now();
-    final current = slotCharge(
+    return slotCharge(
       planStart: start,
-      plannedMinutes: widget.currentPlannedMinutes,
+      plannedMinutes: minutes,
       quotedRate: widget.ratePerHour,
-      history: history,
-      now: now,
+      history: widget.history,
+      now: DateTime.now(),
     );
-    final next = slotCharge(
-      planStart: start,
-      plannedMinutes: _newTotalMinutes,
-      quotedRate: widget.ratePerHour,
-      history: history,
-      now: now,
-    );
-    final extra = next - current;
+  }
+
+  double get _extraCost {
+    final extra =
+        _chargeFor(_newTotalMinutes) - _chargeFor(widget.currentPlannedMinutes);
     return extra <= 0 ? 0 : extra;
   }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -644,7 +643,7 @@ class _ExtendTimeSheetState extends State<ExtendTimeSheet> {
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Text(
-                      'Total for $_extraMinutes min',
+                      'Total for ${extraTimeLabel(_extraMinutes)}',
                       style: theme.textTheme.labelMedium
                           ?.copyWith(color: cs.onSurfaceVariant),
                     ),
@@ -683,7 +682,7 @@ class _ExtendTimeSheetState extends State<ExtendTimeSheet> {
             ),
             onPressed: _confirmExtend,
             icon: const Icon(Icons.more_time_rounded),
-            label: Text('Extend by $_extraMinutes min'),
+            label: Text('Extend by ${extraTimeLabel(_extraMinutes)}'),
           ),
           const SizedBox(height: 10),
           OutlinedButton(
@@ -695,6 +694,143 @@ class _ExtendTimeSheetState extends State<ExtendTimeSheet> {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Asks the rider to confirm an extension. It states the time as base plus
+/// extended, the new end and cost, and for a long extension reminds the
+/// rider that the whole booked time is charged.
+class _ExtendConfirmDialog extends StatelessWidget {
+  const _ExtendConfirmDialog({
+    required this.baseMinutes,
+    required this.extendedMinutes,
+    required this.extraMinutes,
+    required this.newBookedMinutes,
+    required this.newEnd,
+    required this.extraCost,
+    required this.newAmountDue,
+  });
+
+  final int baseMinutes;
+  final int extendedMinutes;
+  final int extraMinutes;
+  final int newBookedMinutes;
+  final DateTime? newEnd;
+  final double extraCost;
+  final double newAmountDue;
+
+  static String _time(int minutes) =>
+      formatRideDurationMinutes(minutes.toDouble());
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final dark = cs.brightness == Brightness.dark;
+    final end = newEnd;
+    final booked = _time(newBookedMinutes);
+
+    Widget row(String label, String value, {bool strong = false, Color? color}) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 3),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(
+              label,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: strong ? cs.onSurface : cs.onSurfaceVariant,
+                fontWeight: strong ? FontWeight.w800 : FontWeight.w400,
+              ),
+            ),
+            Text(
+              value,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: color,
+                fontWeight: strong ? FontWeight.w800 : FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return AlertDialog(
+      title: Text('Extend by ${extraTimeLabel(extraMinutes)}?'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            row('Base time', _time(baseMinutes)),
+            if (extendedMinutes > 0)
+              row('Extended so far', _time(extendedMinutes)),
+            row(
+              'Adding now',
+              '+${_time(extraMinutes)}',
+              strong: true,
+              color: cs.primary,
+            ),
+            const Divider(height: 16),
+            row('New booked time', booked, strong: true),
+            if (end != null)
+              row('New end', DateFormat('h:mm a').format(end.toLocal())),
+            row('Added cost', '+${formatPeso(extraCost)}'),
+            row('New amount due', formatPeso(newAmountDue), strong: true),
+            if (extraMinutes >= kExtendReminderMinutes) ...[
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 12,
+                ),
+                decoration: BoxDecoration(
+                  color: dark
+                      ? const Color(0xFF3A2A0A)
+                      : const Color(0xFFFEF3C7),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      Icons.warning_amber_rounded,
+                      size: 20,
+                      color: dark
+                          ? const Color(0xFFFBBF24)
+                          : const Color(0xFFB45309),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'You pay for the full $booked, even if you return the bike early.',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: dark
+                              ? const Color(0xFFFDE68A)
+                              : const Color(0xFF78350F),
+                          fontWeight: FontWeight.w500,
+                          height: 1.45,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('Go back'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(true),
+          child: const Text('Confirm'),
+        ),
+      ],
     );
   }
 }

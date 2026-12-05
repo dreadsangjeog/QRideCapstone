@@ -9,6 +9,7 @@ import 'package:latlong2/latlong.dart';
 import '../models/rental.dart';
 import '../services/device_compass.dart';
 import '../services/location_tracking_service.dart';
+import '../services/rental_extension_notice.dart';
 import '../services/rental_repository.dart';
 import '../services/ride_foreground_task.dart';
 import '../services/ride_location_controller.dart';
@@ -317,6 +318,7 @@ class _UserHomeMapScreenState extends State<UserHomeMapScreen>
       isScrollControlled: true,
       builder: (ctx) => ExtendTimeSheet(
         currentPlannedMinutes: rental.plannedMinutes,
+        extendedMinutes: rental.extendedMinutes,
         ratePerHour: rental.ratePerHour,
         approvedAt: rental.approvedAt,
         history: history,
@@ -329,6 +331,7 @@ class _UserHomeMapScreenState extends State<UserHomeMapScreen>
         rentalId: rental.id,
         extraMinutes: extra,
       );
+      unawaited(notifyRentalExtended(refreshed, extra));
       if (!mounted) return;
       setState(() {
         _rental = refreshed;

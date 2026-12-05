@@ -4,7 +4,9 @@ import 'package:intl/intl.dart';
 import '../models/rental_history_row.dart';
 import '../services/rental_repository.dart';
 import '../utils/peso.dart';
+import '../utils/rental_billing.dart';
 import '../widgets/user_portal_chrome.dart';
+import 'rental_invoice_screen.dart';
 
 part 'user_history_widgets.dart';
 

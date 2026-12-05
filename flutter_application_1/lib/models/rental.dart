@@ -10,11 +10,13 @@ class Rental {
     this.approvedAt,
     required this.status,
     required this.plannedMinutes,
+    this.extendedMinutes = 0,
     required this.ratePerHour,
     this.estimatedCost,
     this.actualCost,
     this.penaltyFee,
     this.riderName,
+    this.consentAcceptedAt,
   });
 
   final String id;
@@ -25,7 +27,12 @@ class Rental {
   final DateTime? approvedAt; // When admin approved — countdown starts here.
   /// 'pending' | 'active' | 'ended' | 'rejected' | 'cancelled'
   final String status;
+  /// Whole booked time: the time first requested plus every extension.
   final int plannedMinutes;
+
+  /// Minutes added with "Extend time". Rides from before this was recorded
+  /// have 0 here, so all of their booked time counts as base time.
+  final int extendedMinutes;
   final double ratePerHour;
   final double? estimatedCost;
   final double? actualCost;
@@ -33,6 +40,17 @@ class Rental {
 
   /// Name copied onto the ride when the rider deletes their account.
   final String? riderName;
+
+  /// When the rider agreed to the rental rules. Null on older requests.
+  final DateTime? consentAcceptedAt;
+
+  /// Time the rider first requested, before any extension.
+  int get baseMinutes {
+    final base = plannedMinutes - extendedMinutes;
+    return base < 0 ? 0 : base;
+  }
+
+  bool get wasExtended => extendedMinutes > 0 && baseMinutes < plannedMinutes;
 
   bool get isPending  => status == 'pending';
   bool get isActive   => status == 'active';
@@ -77,11 +95,22 @@ class Rental {
                        : DateTime.parse(json['approved_at'].toString()),
       status:        (json['status'] ?? 'pending').toString(),
       plannedMinutes: (json['planned_minutes'] as num?)?.toInt() ?? 60,
+      extendedMinutes: _extendedFrom(json),
       ratePerHour:   (json['rate_per_hour'] as num?)?.toDouble() ?? 50.0,
       estimatedCost: (json['estimated_cost'] as num?)?.toDouble(),
       actualCost:    (json['actual_cost'] as num?)?.toDouble(),
       penaltyFee:    (json['penalty_fee'] as num?)?.toDouble(),
       riderName:     json['rider_name']?.toString(),
+      consentAcceptedAt: json['consent_accepted_at'] == null
+          ? null
+          : DateTime.tryParse(json['consent_accepted_at'].toString()),
     );
+  }
+
+  static int _extendedFrom(Map<String, dynamic> json) {
+    final planned = (json['planned_minutes'] as num?)?.toInt() ?? 60;
+    final extended = (json['extended_minutes'] as num?)?.toInt() ?? 0;
+    if (extended <= 0) return 0;
+    return extended > planned ? planned : extended;
   }
 }

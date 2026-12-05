@@ -173,6 +173,107 @@ double suggestedTotalAt(Rental r, DateTime at) => roundPeso(
   baseRentalCost(r) + penaltyForOvertimeMinutes(r, overtimeMinutesAt(r, at)),
 );
 
+/// Booked-time charge split into the time first requested and the time added.
+class SlotSplit {
+  const SlotSplit({required this.base, required this.extended});
+
+  final double base;
+  final double extended;
+
+  double get total => roundPeso(base + extended);
+}
+
+/// Splits the booked-time charge of [r] into base time and extended time.
+///
+/// The two parts always add up to the charge [rentalChargeAt] reports as
+/// its base, so a screen that shows both never disagrees with the total.
+SlotSplit slotSplit(
+  Rental r,
+  List<HourlyRateChange> history, {
+  DateTime? now,
+}) {
+  final total = slotCharge(
+    planStart: r.approvedAt,
+    plannedMinutes: r.plannedMinutes,
+    quotedRate: r.ratePerHour,
+    history: history,
+    now: now,
+    estimatedCost: r.estimatedCost,
+  );
+  if (!r.wasExtended) return SlotSplit(base: total, extended: 0);
+  final base = slotCharge(
+    planStart: r.approvedAt,
+    plannedMinutes: r.baseMinutes,
+    quotedRate: r.ratePerHour,
+    history: history,
+    now: now,
+  );
+  final kept = base > total ? total : base;
+  return SlotSplit(base: kept, extended: roundPeso(total - kept));
+}
+
+/// What a completed ride collected, by where the money came from.
+class CollectedSplit {
+  const CollectedSplit({
+    required this.base,
+    required this.extended,
+    required this.penalty,
+  });
+
+  final double base;
+  final double extended;
+  final double penalty;
+
+  double get total => base + extended + penalty;
+}
+
+/// Splits [collectedAmount] into base time, extended time, and overtime
+/// penalty. The saved total wins: if staff changed it, base time absorbs the
+/// difference so the three parts still add up to what was collected.
+CollectedSplit collectedSplit(Rental r, List<HourlyRateChange> history) {
+  final total = collectedAmount(r);
+  var penalty = r.penaltyFee ?? 0;
+  if (penalty < 0) penalty = 0;
+  if (penalty > total) penalty = total;
+  final slot = total - penalty;
+  var extended = slotSplit(r, history, now: r.endedAt).extended;
+  if (extended > slot) extended = slot;
+  return CollectedSplit(
+    base: slot - extended,
+    extended: extended,
+    penalty: penalty,
+  );
+}
+
+/// Whether the ride ran past its booked time. A ride still open counts once
+/// its booked time has passed.
+bool hadOvertime(Rental r, DateTime now) {
+  if (r.approvedAt == null) return false;
+  if (r.isEnded) {
+    return (r.penaltyFee ?? 0) > 0 || overtimeMinutesAt(r, r.endedAt ?? now) > 0;
+  }
+  if (r.isActive) return overtimeMinutesAt(r, now) > 0;
+  return false;
+}
+
+/// "1h base + 30m extended", or "2h base, no extension".
+String bookedSplitLabel(Rental r) {
+  final base = formatRideDurationMinutes(r.baseMinutes.toDouble());
+  if (!r.wasExtended) return '$base base, no extension';
+  final extended = formatRideDurationMinutes(r.extendedMinutes.toDouble());
+  return '$base base + $extended extended';
+}
+
+/// Invoice number for a finished ride: the return date and the start of the
+/// ride id, so staff can find the ride from a printed invoice.
+String invoiceNumber(Rental r) {
+  final at = (r.endedAt ?? r.startedAt).toLocal();
+  String two(int n) => n.toString().padLeft(2, '0');
+  final id = r.id.replaceAll('-', '').toUpperCase();
+  final tail = id.length >= 6 ? id.substring(0, 6) : id.padRight(6, '0');
+  return 'QR-${at.year}${two(at.month)}${two(at.day)}-$tail';
+}
+
 String formatRideDurationMinutes(double minutes) {
   final m = minutes.round();
   if (m <= 0) return '0m';

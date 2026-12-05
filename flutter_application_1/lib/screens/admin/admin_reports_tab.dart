@@ -22,6 +22,12 @@ const _cyan = Color(0xFF0891B2);
 const _pink = Color(0xFFDB2777);
 const _orange = Color(0xFFEA580C);
 
+/// Revenue parts. They differ in lightness as well as hue, so the split bar
+/// still reads for staff who do not see color well.
+const _baseBlue = QrideBrand.accentDeep;
+const _extendedBlue = Color(0xFF8CC4FF);
+const _penaltyOrange = Color(0xFFC2410C);
+
 class AdminReportsTab extends StatefulWidget {
   const AdminReportsTab({super.key, required this.repo});
 
@@ -196,9 +202,11 @@ class _ReportsBody extends StatelessWidget {
       _SoftKpi(
         label: 'Collected',
         value: _peso.format(stats.collected),
-        sub: stats.penalties > 0
-            ? 'Incl. ${_peso.format(stats.penalties)} penalties'
-            : 'No penalties charged',
+        sub: stats.extendedRevenue > 0
+            ? 'Incl. ${_peso.format(stats.extendedRevenue)} from extended time'
+            : stats.penalties > 0
+                ? 'Incl. ${_peso.format(stats.penalties)} penalties'
+                : 'No penalties charged',
         color: _pink,
         wash: const Color(0xFFFFE4F0),
       ),
@@ -347,6 +355,12 @@ List<({String label, String value, Color color})> _dayDetails(
     [
       (label: 'Rides', value: '${d.completed}', color: _green),
       (label: 'Collected', value: _pesoExact.format(d.collected), color: _pink),
+      if (d.extendedCollected > 0)
+        (
+          label: 'From extended time',
+          value: _pesoExact.format(d.extendedCollected),
+          color: _extendedBlue,
+        ),
       (
         label: 'Ride time',
         value: d.rideMinutes <= 0 ? '—' : formatRideDurationMinutes(d.rideMinutes),
@@ -533,6 +547,8 @@ class _RevenueCard extends StatelessWidget {
             tooltipTitle: (i) => _dayTitle(stats.daily[i]),
             tooltipLines: (i) => _dayDetails(stats.daily[i]),
           ),
+          const SizedBox(height: 14),
+          _RevenueSplit(stats: stats),
           const SizedBox(height: 12),
           Row(
             children: [
@@ -555,6 +571,117 @@ class _RevenueCard extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Where the collected money came from: the time riders first requested,
+/// the time they added, and overtime penalties.
+class _RevenueSplit extends StatelessWidget {
+  const _RevenueSplit({required this.stats});
+
+  final ReportSnapshot stats;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    // Lighter shades on the dark glass so each part stays visible.
+    final dark = cs.brightness == Brightness.dark;
+    final parts = <({String label, double amount, Color color})>[
+      (
+        label: 'Base time',
+        amount: stats.baseRevenue,
+        color: dark ? cs.primary : _baseBlue,
+      ),
+      (
+        label: 'Extended time',
+        amount: stats.extendedRevenue,
+        color: dark ? const Color(0xFFBBDCFF) : _extendedBlue,
+      ),
+      (
+        label: 'Overtime penalties',
+        amount: stats.penalties,
+        color: dark ? const Color(0xFFFB923C) : _penaltyOrange,
+      ),
+    ];
+    final shown = [for (final p in parts) if (p.amount > 0) p];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Semantics(
+          label: [
+            for (final p in parts) '${p.label} ${_peso.format(p.amount)}',
+          ].join(', '),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(7),
+            child: SizedBox(
+              height: 14,
+              child: shown.isEmpty
+                  ? ColoredBox(
+                      color: cs.surfaceContainerHighest.withValues(alpha: 0.8),
+                    )
+                  : Row(
+                      // Without stretch the empty colored boxes collapse
+                      // to no height and the bar disappears.
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (var i = 0; i < shown.length; i++) ...[
+                          if (i > 0) const SizedBox(width: 3),
+                          Expanded(
+                            // Whole pesos keep the proportions; a part under
+                            // one peso still gets a visible sliver.
+                            flex: shown[i].amount.round().clamp(1, 1 << 30),
+                            child: ColoredBox(
+                              key: ValueKey('revenue-${shown[i].label}'),
+                              color: shown[i].color,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        for (final p in parts)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 3),
+            child: Row(
+              children: [
+                Container(
+                  width: 10,
+                  height: 10,
+                  decoration: BoxDecoration(
+                    color: p.color,
+                    borderRadius: BorderRadius.circular(3),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(p.label, style: theme.textTheme.bodyMedium),
+                ),
+                Text(
+                  _peso.format(p.amount),
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        if (stats.extendedRides > 0)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              '${stats.extendedRides} of ${stats.completedCount} rides were extended.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: cs.onSurfaceVariant,
+              ),
+            ),
+          ),
+      ],
     );
   }
 }

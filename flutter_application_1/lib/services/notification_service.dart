@@ -14,6 +14,7 @@ import 'ride_timer_alerts.dart';
 ///   11 — 5-minute warning
 ///   12 — overtime started
 ///   13 — rental ended / receipt
+///   14 — time extended
 ///   20+ — generic inbox banners
 class NotificationService {
   NotificationService._();
@@ -310,6 +311,12 @@ class NotificationService {
             : 'Total: ${formatPeso(totalCost)}. Thank you!',
         importance: Importance.max,
       );
+
+  static Future<void> notifyRentalExtended({
+    required String title,
+    required String body,
+  }) =>
+      _show(id: 14, title: title, body: body);
 
   static Future<void> notifyRejected() => _show(
         id: 10,

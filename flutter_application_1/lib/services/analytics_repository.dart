@@ -3,6 +3,7 @@ import 'package:excel/excel.dart';
 import '../models/rental.dart';
 import '../models/rental_with_bike.dart';
 import '../utils/rental_billing.dart';
+import 'rental_repository.dart';
 import 'supabase_client.dart';
 
 class ReportDayPoint {
@@ -11,12 +12,16 @@ class ReportDayPoint {
     required this.completed,
     required this.collected,
     required this.rideMinutes,
+    this.extendedCollected = 0,
   });
 
   final DateTime day;
   final int completed;
   final double collected;
   final double rideMinutes;
+
+  /// The part of [collected] that came from extended time.
+  final double extendedCollected;
 }
 
 class ReportBikeStat {
@@ -51,6 +56,10 @@ class ReportSnapshot {
     required this.durationBuckets,
     required this.topBikes,
     required this.rows,
+    this.baseRevenue = 0,
+    this.extendedRevenue = 0,
+    this.extendedRides = 0,
+    this.rateHistory = const [],
     this.currentHourlyRate,
   });
 
@@ -65,6 +74,19 @@ class ReportSnapshot {
   final int ridesWithDuration;
   final double collected;
   final double penalties;
+
+  /// [collected] from the time riders first requested. Together with
+  /// [extendedRevenue] and [penalties] it adds up to [collected].
+  final double baseRevenue;
+
+  /// [collected] from time riders added with "Extend time".
+  final double extendedRevenue;
+
+  /// Completed rides in the window that were extended at least once.
+  final int extendedRides;
+
+  /// Hourly fee changes, used to price base and extended time per ride.
+  final List<HourlyRateChange> rateHistory;
   final List<ReportDayPoint> daily;
   final List<int> byWeekday;
   final Map<String, int> durationBuckets;
@@ -147,15 +169,17 @@ class AnalyticsRepository {
     final endExclusive = window.endExclusive;
     final fromIso = start.toUtc().toIso8601String();
     final rateFuture = _currentHourlyRate();
+    final historyFuture = RentalRepository().fetchRateHistory();
 
-    const columns =
+    const shared =
         'id, bike_id, user_id, status, started_at, ended_at, approved_at, '
-        'planned_minutes, rate_per_hour, actual_cost, estimated_cost, penalty_fee, '
-        'rider_name, bikes(code, label)';
-    const legacyColumns =
-        'id, bike_id, user_id, status, started_at, ended_at, approved_at, '
-        'planned_minutes, rate_per_hour, actual_cost, estimated_cost, penalty_fee, '
-        'bikes(code, label)';
+        'planned_minutes, rate_per_hour, actual_cost, estimated_cost, penalty_fee, ';
+    // Newest database first. An older one is missing the later columns.
+    const columnSets = [
+      '${shared}extended_minutes, rider_name, bikes(code, label)',
+      '${shared}rider_name, bikes(code, label)',
+      '${shared}bikes(code, label)',
+    ];
 
     // The API returns at most 1000 rows per request, so read in pages.
     Future<List<dynamic>> load(String select) async {
@@ -174,18 +198,24 @@ class AnalyticsRepository {
       }
     }
 
-    dynamic raw;
-    try {
-      raw = await load(columns);
-    } catch (e) {
-      final message = e.toString();
-      final stale =
-          message.contains('rider_name') || message.contains('42703');
-      if (!stale) rethrow;
-      raw = await load(legacyColumns);
+    Future<List<dynamic>> loadNewestShape() async {
+      for (final columns in columnSets.take(columnSets.length - 1)) {
+        try {
+          return await load(columns);
+        } catch (e) {
+          final message = e.toString();
+          final missingColumn = message.contains('extended_minutes') ||
+              message.contains('rider_name') ||
+              message.contains('42703');
+          if (!missingColumn) rethrow;
+        }
+      }
+      return load(columnSets.last);
     }
 
-    final items = raw as List<dynamic>;
+    final items = await loadNewestShape();
+    final history = await historyFuture;
+
     final profileIds = <String>{};
     for (final item in items) {
       if (item is! Map) continue;
@@ -214,6 +244,7 @@ class AnalyticsRepository {
     ];
     final completedByDay = {for (final d in dailyDays) d: 0};
     final collectedByDay = {for (final d in dailyDays) d: 0.0};
+    final extendedByDay = {for (final d in dailyDays) d: 0.0};
     final minutesByDay = {for (final d in dailyDays) d: 0.0};
     final byWeekday = List<int>.filled(7, 0);
     final durationBuckets = {for (final l in durationBucketLabels) l: 0};
@@ -227,6 +258,9 @@ class AnalyticsRepository {
     var ridesWithDuration = 0;
     var collected = 0.0;
     var penalties = 0.0;
+    var baseRevenue = 0.0;
+    var extendedRevenue = 0.0;
+    var extendedRides = 0;
 
     for (final item in items) {
       if (item is! Map) continue;
@@ -243,13 +277,18 @@ class AnalyticsRepository {
 
       rows.add(row);
       final amount = collectedOf(r);
+      final split = collectedSplit(r, history);
       collected += amount;
-      penalties += r.penaltyFee ?? 0;
+      penalties += split.penalty;
+      baseRevenue += split.base;
+      extendedRevenue += split.extended;
+      if (r.wasExtended) extendedRides++;
 
       final endLocal = _asLocal(r.endedAt!);
       final day = _startOfLocalDay(endLocal);
       completedByDay[day] = (completedByDay[day] ?? 0) + 1;
       collectedByDay[day] = (collectedByDay[day] ?? 0) + amount;
+      extendedByDay[day] = (extendedByDay[day] ?? 0) + split.extended;
       byWeekday[endLocal.weekday - 1] += 1;
 
       final minutes = rideMinutesOf(r);
@@ -303,6 +342,10 @@ class AnalyticsRepository {
       ridesWithDuration: ridesWithDuration,
       collected: collected,
       penalties: penalties,
+      baseRevenue: baseRevenue,
+      extendedRevenue: extendedRevenue,
+      extendedRides: extendedRides,
+      rateHistory: history,
       daily: [
         for (final d in dailyDays)
           ReportDayPoint(
@@ -310,6 +353,7 @@ class AnalyticsRepository {
             completed: completedByDay[d] ?? 0,
             collected: collectedByDay[d] ?? 0,
             rideMinutes: minutesByDay[d] ?? 0,
+            extendedCollected: extendedByDay[d] ?? 0,
           ),
       ],
       byWeekday: byWeekday,
@@ -352,6 +396,12 @@ class AnalyticsRepository {
       ],
       [TextCellValue('Total ride minutes'), DoubleCellValue(snapshot.totalRideMinutes)],
       [TextCellValue('Collected (₱)'), DoubleCellValue(snapshot.collected)],
+      [TextCellValue('From base time (₱)'), DoubleCellValue(snapshot.baseRevenue)],
+      [
+        TextCellValue('From extended time (₱)'),
+        DoubleCellValue(snapshot.extendedRevenue),
+      ],
+      [TextCellValue('Rides that were extended'), IntCellValue(snapshot.extendedRides)],
       [
         TextCellValue('Hourly fee now (₱)'),
         if (snapshot.currentHourlyRate == null)
@@ -359,7 +409,7 @@ class AnalyticsRepository {
         else
           DoubleCellValue(snapshot.currentHourlyRate!),
       ],
-      [TextCellValue('Penalties included (₱)'), DoubleCellValue(snapshot.penalties)],
+      [TextCellValue('From overtime penalties (₱)'), DoubleCellValue(snapshot.penalties)],
       [TextCellValue('Open pending now'), IntCellValue(snapshot.openPending)],
       [TextCellValue('Open active now'), IntCellValue(snapshot.openActive)],
     ];
@@ -372,6 +422,7 @@ class AnalyticsRepository {
       TextCellValue('Completed rides'),
       TextCellValue('Ride minutes'),
       TextCellValue('Collected (₱)'),
+      TextCellValue('From extended time (₱)'),
     ]);
     for (var i = 0; i < snapshot.daily.length; i++) {
       final d = snapshot.daily[i];
@@ -380,6 +431,7 @@ class AnalyticsRepository {
         IntCellValue(d.completed),
         DoubleCellValue(d.rideMinutes),
         DoubleCellValue(d.collected),
+        DoubleCellValue(d.extendedCollected),
       ]);
     }
 
@@ -392,10 +444,15 @@ class AnalyticsRepository {
       TextCellValue('Approved at (local)'),
       TextCellValue('Ended at (local)'),
       TextCellValue('Ride minutes'),
-      TextCellValue('Planned minutes'),
+      TextCellValue('Booked minutes'),
+      TextCellValue('Base minutes'),
+      TextCellValue('Extended minutes'),
+      TextCellValue('Overtime minutes'),
       TextCellValue('Rate per hour (₱)'),
       TextCellValue('Actual cost (₱)'),
       TextCellValue('Estimated cost (₱)'),
+      TextCellValue('Base charge (₱)'),
+      TextCellValue('Extended charge (₱)'),
       TextCellValue('Penalty fee (₱)'),
       TextCellValue('Collected (₱)'),
     ]);
@@ -403,6 +460,10 @@ class AnalyticsRepository {
       final row = snapshot.rows[i];
       final r = row.rental;
       final minutes = rideMinutesOf(r);
+      final split = collectedSplit(r, snapshot.rateHistory);
+      final overtime = r.endedAt == null
+          ? 0.0
+          : overtimeMinutesAt(r, r.endedAt!);
       write(rides, i + 1, [
         TextCellValue(r.id),
         TextCellValue(row.bike?.code ?? ''),
@@ -413,12 +474,17 @@ class AnalyticsRepository {
         TextCellValue(_fmtLocal(r.endedAt)),
         if (minutes == null) TextCellValue('') else DoubleCellValue(minutes),
         IntCellValue(r.plannedMinutes),
+        IntCellValue(r.baseMinutes),
+        IntCellValue(r.extendedMinutes),
+        DoubleCellValue(overtime),
         DoubleCellValue(r.ratePerHour),
         if (r.actualCost == null) TextCellValue('') else DoubleCellValue(r.actualCost!),
         if (r.estimatedCost == null)
           TextCellValue('')
         else
           DoubleCellValue(r.estimatedCost!),
+        DoubleCellValue(split.base),
+        DoubleCellValue(split.extended),
         if (r.penaltyFee == null) TextCellValue('') else DoubleCellValue(r.penaltyFee!),
         DoubleCellValue(collectedOf(r)),
       ]);

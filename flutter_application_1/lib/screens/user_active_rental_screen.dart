@@ -13,15 +13,18 @@ import '../services/location_tracking_service.dart';
 import '../services/ride_location_controller.dart';
 import '../services/notification_repository.dart';
 import '../services/notification_service.dart';
+import '../services/rental_extension_notice.dart';
 import '../services/rental_repository.dart';
 import '../services/ride_timer_alerts.dart';
 import '../services/supabase_client.dart';
 import '../utils/network_errors.dart';
 import '../utils/peso.dart';
 import '../utils/rental_billing.dart';
+import '../widgets/booked_time_split.dart';
 import '../widgets/heading_map_pin.dart';
 import '../widgets/qride_map_tiles.dart';
 import '../widgets/user_portal_chrome.dart';
+import 'rental_invoice_screen.dart';
 
 part 'user_active_rental_widgets.dart';
 
@@ -330,6 +333,7 @@ class _UserActiveRentalScreenState extends State<UserActiveRentalScreen> {
       isScrollControlled: true,
       builder: (ctx) => ExtendTimeSheet(
         currentPlannedMinutes: rental.plannedMinutes,
+        extendedMinutes: rental.extendedMinutes,
         ratePerHour: rental.ratePerHour,
         approvedAt: rental.approvedAt,
         history: _rateHistory,
@@ -343,6 +347,7 @@ class _UserActiveRentalScreenState extends State<UserActiveRentalScreen> {
         rentalId: rental.id,
         extraMinutes: extra,
       );
+      unawaited(notifyRentalExtended(refreshed, extra));
       if (!mounted) return;
       setState(() {
         _rental = refreshed;
@@ -352,7 +357,8 @@ class _UserActiveRentalScreenState extends State<UserActiveRentalScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Extended by $extra min. New estimate ${formatPeso(_rental!.estimatedCost ?? 0)}',
+            '${extensionNoticeTitle(extra)}. Amount due is now '
+            '${formatPeso(rentalChargeAt(refreshed, DateTime.now(), _rateHistory).total)}.',
           ),
         ),
       );
@@ -390,7 +396,17 @@ class _UserActiveRentalScreenState extends State<UserActiveRentalScreen> {
     if (rental == null) return _buildNoRental();
     if (rental.isPending) return _buildPending(rental);
     if (rental.isActive) return _buildActive(rental);
-    return _buildReceipt(rental); // ended or rejected
+    if (rental.isEnded) {
+      // The key reloads the invoice if staff correct the bill while it is open.
+      return RentalInvoiceScreen(
+        key: ValueKey(
+          '${rental.id}-${rental.actualCost}-${rental.penaltyFee}',
+        ),
+        rentalId: rental.id,
+        onDone: () => setState(() => _rental = null),
+      );
+    }
+    return _buildClosedRequest(rental); // rejected or cancelled
   }
 
   // ---------------------------------------------------------------------------
@@ -590,6 +606,7 @@ class _UserActiveRentalScreenState extends State<UserActiveRentalScreen> {
     final elapsedCost = charge.base;
     final penalty = charge.penalty;
     final totalCost = charge.total;
+    final split = slotSplit(rental, _rateHistory, now: _now);
 
     final overtimeMin = rental.overtimeMinutes(_now);
 
@@ -720,6 +737,10 @@ class _UserActiveRentalScreenState extends State<UserActiveRentalScreen> {
 
                   const SizedBox(height: 16),
 
+                  BookedTimeSplit(rental: rental),
+
+                  const SizedBox(height: 16),
+
                   // Cost breakdown
                   Container(
                     padding: const EdgeInsets.all(16),
@@ -730,7 +751,19 @@ class _UserActiveRentalScreenState extends State<UserActiveRentalScreen> {
                     ),
                     child: Column(
                       children: [
-                        _CostRow(label: 'Rental charge', value: elapsedCost),
+                        if (rental.wasExtended) ...[
+                          _CostRow(
+                            label:
+                                'Base time, ${formatRideDurationMinutes(rental.baseMinutes.toDouble())}',
+                            value: split.base,
+                          ),
+                          _CostRow(
+                            label:
+                                'Extended time, ${formatRideDurationMinutes(rental.extendedMinutes.toDouble())}',
+                            value: split.extended,
+                          ),
+                        ] else
+                          _CostRow(label: 'Rental charge', value: elapsedCost),
                         if (penalty > 0) ...[
                           _CostRow(
                             label: 'Penalty (${overtimeMin}m overtime × 1.5×)',
@@ -755,6 +788,7 @@ class _UserActiveRentalScreenState extends State<UserActiveRentalScreen> {
 
                   const SizedBox(height: 12),
                   Text(
+                    'You pay for the full booked time, even if you return the bike early. '
                     'Admin will end your ride. Your live location and heading stay shared while you ride.',
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: cs.onSurfaceVariant,
@@ -849,20 +883,13 @@ class _UserActiveRentalScreenState extends State<UserActiveRentalScreen> {
   }
 
   // ---------------------------------------------------------------------------
-  // Receipt — ended or rejected
+  // Closed request — rejected or cancelled
   // ---------------------------------------------------------------------------
 
-  Widget _buildReceipt(Rental rental) {
+  Widget _buildClosedRequest(Rental rental) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
-    final df = DateFormat('MMM d, h:mm a');
-    final isRejected = rental.isRejected;
     final isCancelled = rental.isCancelled;
-    final closedRequest = isRejected || isCancelled;
-
-    final totalCost = rental.actualCost ?? rental.estimatedCost ?? 0;
-    final penalty = rental.penaltyFee ?? 0;
-    final base = totalCost - penalty;
 
     return UserPortalScaffold(
       title: 'My rental',
@@ -880,70 +907,35 @@ class _UserActiveRentalScreenState extends State<UserActiveRentalScreen> {
                       width: 72,
                       height: 72,
                       decoration: BoxDecoration(
-                        color: closedRequest
-                            ? cs.errorContainer
-                            : cs.primaryContainer,
+                        color: cs.errorContainer,
                         borderRadius: BorderRadius.circular(20),
                       ),
                       child: Icon(
-                        closedRequest
-                            ? Icons.cancel_outlined
-                            : Icons.check_circle_outline_rounded,
+                        Icons.cancel_outlined,
                         size: 36,
-                        color: closedRequest
-                            ? cs.onErrorContainer
-                            : cs.onPrimaryContainer,
+                        color: cs.onErrorContainer,
                       ),
                     ),
                   ),
                   const SizedBox(height: 16),
                   Text(
-                    isCancelled
-                        ? 'Request cancelled'
-                        : isRejected
-                            ? 'Request declined'
-                            : 'Rental complete',
+                    isCancelled ? 'Request cancelled' : 'Request declined',
                     style: theme.textTheme.titleLarge?.copyWith(
                       fontWeight: FontWeight.w800,
                     ),
                     textAlign: TextAlign.center,
                   ),
-                  if (!closedRequest) ...[
-                    const SizedBox(height: 20),
-                    const Divider(),
-                    const SizedBox(height: 12),
-                    _CostRow(label: 'Base fare', value: base),
-                    if (penalty > 0)
-                      _CostRow(
-                        label: 'Penalty',
-                        value: penalty,
-                        color: cs.error,
-                      ),
-                    const Divider(height: 20),
-                    _CostRow(label: 'Total', value: totalCost, bold: true),
-                    if (rental.endedAt != null) ...[
-                      const SizedBox(height: 12),
-                      Text(
-                        'Ended at ${df.format(rental.endedAt!.toLocal())}',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: cs.onSurfaceVariant,
-                        ),
-                        textAlign: TextAlign.center,
-                      ),
-                    ],
-                  ] else ...[
-                    const SizedBox(height: 8),
-                    Text(
-                      isCancelled
-                          ? 'You cancelled this request. The bike is available again.'
-                          : 'The bike has been made available again. Try requesting a different bike.',
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: cs.onSurfaceVariant,
-                        height: 1.4,
-                      ),
-                      textAlign: TextAlign.center,
+                  const SizedBox(height: 8),
+                  Text(
+                    isCancelled
+                        ? 'You cancelled this request. The bike is available again.'
+                        : 'The bike has been made available again. Try requesting a different bike.',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: cs.onSurfaceVariant,
+                      height: 1.4,
                     ),
-                  ],
+                    textAlign: TextAlign.center,
+                  ),
                   const SizedBox(height: 20),
                   FilledButton(
                     style: FilledButton.styleFrom(

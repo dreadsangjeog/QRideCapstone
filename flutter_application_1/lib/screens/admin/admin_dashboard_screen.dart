@@ -27,6 +27,7 @@ import '../../services/rental_repository.dart';
 import '../../services/kyc_repository.dart';
 import '../../services/analytics_repository.dart';
 import '../../services/auth_service.dart';
+import '../../services/notification_repository.dart';
 import '../../services/supabase_client.dart';
 import '../../theme/brand.dart';
 import '../../utils/peso.dart';
@@ -59,9 +60,21 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   final _liveTick = ValueNotifier<int>(0);
   Timer? _liveDebounce;
 
+  /// Index of the Map tab in the tab bar below.
+  static const _mapTab = 5;
+
+  Timer? _offlineCheck;
+  TabController? _tabs;
+
+  /// Whether the database sends the "rider location not updating" alert.
+  /// Null until the first answer. False means it cannot, and the Map tab
+  /// sends the alert itself while it is open.
+  bool? _serverOfflineAlerts;
+
   @override
   void initState() {
     super.initState();
+    _inbox.latest.addListener(_onInboxRow);
     WidgetsBinding.instance.addPostFrameCallback((_) => _ensureAdmin());
   }
 
@@ -69,9 +82,79 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   void dispose() {
     _pendingChannel?.unsubscribe();
     _liveDebounce?.cancel();
+    _offlineCheck?.cancel();
     _liveTick.dispose();
+    _inbox.latest.removeListener(_onInboxRow);
     _inbox.dispose();
     super.dispose();
+  }
+
+  /// Runs on every tab, so a quiet rider is reported even when the Map tab
+  /// was never opened. The database's own schedule covers a closed site.
+  Future<void> _checkStaleRiders() async {
+    try {
+      final onServer = await _repo.reportStaleRiders();
+      if (!mounted || onServer == _serverOfflineAlerts) return;
+      setState(() => _serverOfflineAlerts = onServer);
+    } catch (e) {
+      debugPrint('stale rider check failed: $e');
+    }
+  }
+
+  /// A browser has no system notifications, so a rider alert is also shown
+  /// on the page itself, on whichever tab is open.
+  void _onInboxRow() {
+    final n = _inbox.latest.value;
+    if (n == null || n.type != 'rider_offline' || !mounted) return;
+    _showRiderAlert(n);
+  }
+
+  void _showRiderAlert(AppNotification n) {
+    final messenger = ScaffoldMessenger.of(context);
+    final cs = Theme.of(context).colorScheme;
+    messenger.hideCurrentMaterialBanner();
+    messenger.showMaterialBanner(
+      MaterialBanner(
+        backgroundColor: cs.surface,
+        surfaceTintColor: Colors.transparent,
+        elevation: 3,
+        leading: Container(
+          width: 36,
+          height: 36,
+          decoration: BoxDecoration(
+            color: cs.errorContainer,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Icon(
+            Icons.signal_wifi_off_rounded,
+            size: 20,
+            color: cs.onErrorContainer,
+          ),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(n.title, style: const TextStyle(fontWeight: FontWeight.w800)),
+            const SizedBox(height: 2),
+            Text(n.body, style: TextStyle(color: cs.onSurfaceVariant)),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              messenger.hideCurrentMaterialBanner();
+              _tabs?.animateTo(_mapTab);
+            },
+            child: const Text('Open map'),
+          ),
+          TextButton(
+            onPressed: messenger.hideCurrentMaterialBanner,
+            child: const Text('Dismiss'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _ensureAdmin() async {
@@ -102,6 +185,11 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     });
     unawaited(_refreshPendingCount());
     _subscribePendingCount();
+    unawaited(_checkStaleRiders());
+    _offlineCheck = Timer.periodic(
+      const Duration(seconds: 30),
+      (_) => unawaited(_checkStaleRiders()),
+    );
   }
 
   void _onLiveData() {
@@ -211,7 +299,10 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       length: 8,
       initialIndex: 0,
       child: Builder(
-        builder: (context) => Scaffold(
+        builder: (context) {
+        // Kept so an alert can switch to the Map tab from outside this build.
+        _tabs = DefaultTabController.of(context);
+        return Scaffold(
         backgroundColor: Colors.transparent,
         appBar: AppBar(
           title: Row(
@@ -302,12 +393,16 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
             ),
             _ActiveRentalsTab(repo: _repo, changes: _liveTick),
             AdminHistoryTab(repo: _repo, changes: _liveTick),
-            AdminMapTab(repo: _repo),
+            AdminMapTab(
+              repo: _repo,
+              reportsOffline: _serverOfflineAlerts == false,
+            ),
             AdminVerifyUsersTab(changes: _liveTick),
             AdminReportsTab(repo: AnalyticsRepository()),
           ],
         )),
-      ),
+      );
+        },
       ),
       ),
     );

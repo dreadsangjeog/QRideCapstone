@@ -53,25 +53,43 @@ class RentalRepository {
 
   /// Submits a rental request for [bikeId] with a chosen [plannedMinutes].
   /// The rental starts in 'pending' state until an admin approves it.
+  /// [consent] records that the rider agreed to the rental rules.
   /// Returns the new rental ID.
   Future<String> requestRental({
     required String bikeId,
     required int plannedMinutes,
+    bool consent = false,
   }) async {
     final user = SupabaseClientProvider.client.auth.currentUser;
     if (user == null) throw StateError('User not signed in');
 
     final rate = await fetchHourlyRate();
-    final result = await SupabaseClientProvider.client.rpc(
-      'request_rental_for_bike',
-      params: {
-        'p_bike_id': bikeId,
-        'p_planned_mins': plannedMinutes,
-        'p_rate_per_hour': rate,
-      },
-    );
+    final params = <String, dynamic>{
+      'p_bike_id': bikeId,
+      'p_planned_mins': plannedMinutes,
+      'p_rate_per_hour': rate,
+    };
+    dynamic result;
+    try {
+      result = await SupabaseClientProvider.client.rpc(
+        'request_rental_for_bike',
+        params: {...params, 'p_consent': consent},
+      );
+    } catch (e) {
+      // A database without the consent column only knows the older request.
+      if (!_missingConsentParam(e)) rethrow;
+      result = await SupabaseClientProvider.client.rpc(
+        'request_rental_for_bike',
+        params: params,
+      );
+    }
     if (result == null) throw StateError('request_rental_for_bike returned no id');
     return result.toString();
+  }
+
+  static bool _missingConsentParam(Object error) {
+    final s = error.toString();
+    return s.contains('PGRST202') || s.contains('p_consent');
   }
 
   /// Cancels a pending rental (before admin approves).
@@ -143,6 +161,71 @@ class RentalRepository {
         .maybeSingle();
     if (row == null) return null;
     return Rental.fromJson(Map<String, dynamic>.from(row));
+  }
+
+  /// A ride with the names its invoice prints. Null when this account
+  /// cannot see the ride.
+  Future<({Rental rental, String bikeLabel, String riderName})?>
+      fetchRentalForInvoice(String rentalId) async {
+    final client = SupabaseClientProvider.client;
+    final row = await client
+        .from('rentals')
+        .select('*, bikes(code, label)')
+        .eq('id', rentalId)
+        .maybeSingle();
+    if (row == null) return null;
+    final map = Map<String, dynamic>.from(row);
+    final rental = Rental.fromJson(map);
+
+    var bikeLabel = 'Removed bike';
+    final bike = map['bikes'];
+    if (bike is Map) {
+      final code = bike['code']?.toString().trim() ?? '';
+      final label = bike['label']?.toString().trim() ?? '';
+      if (label.isNotEmpty && code.isNotEmpty) {
+        bikeLabel = '$label ($code)';
+      } else if (label.isNotEmpty || code.isNotEmpty) {
+        bikeLabel = label.isNotEmpty ? label : code;
+      }
+    }
+
+    var riderName = rental.riderName?.trim() ?? '';
+    final riderId = rental.userId;
+    if (riderName.isEmpty && riderId != null && riderId.isNotEmpty) {
+      riderName = await _riderNameFor(riderId);
+    }
+    return (
+      rental: rental,
+      bikeLabel: bikeLabel,
+      riderName: riderName.isEmpty ? 'Rider' : riderName,
+    );
+  }
+
+  /// Legal name when the profile has one, otherwise the username.
+  Future<String> _riderNameFor(String riderId) async {
+    final profiles = SupabaseClientProvider.client.from('profiles');
+    try {
+      final row = await profiles
+          .select('username, first_name, middle_name, last_name')
+          .eq('id', riderId)
+          .maybeSingle();
+      if (row == null) return '';
+      final legal = [row['first_name'], row['middle_name'], row['last_name']]
+          .map((part) => (part ?? '').toString().trim())
+          .where((part) => part.isNotEmpty)
+          .join(' ');
+      if (legal.isNotEmpty) return legal;
+      return (row['username'] ?? '').toString().trim();
+    } catch (_) {
+      // A database from before legal names were stored only has usernames.
+      try {
+        final row =
+            await profiles.select('username').eq('id', riderId).maybeSingle();
+        return (row?['username'] ?? '').toString().trim();
+      } catch (_) {
+        return '';
+      }
+    }
   }
 
   /// Completed, rejected, and rider-cancelled rentals, newest first.

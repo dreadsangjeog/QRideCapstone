@@ -459,6 +459,26 @@ class AdminRepository {
     }
   }
 
+  /// Asks the database to alert every admin about riders whose location
+  /// stopped arriving. The database sends one alert per outage, so calling
+  /// this on a timer from several admin screens never duplicates one.
+  ///
+  /// Returns false when the database does not have the check yet, so the map
+  /// can keep reporting quiet riders the way it did before.
+  Future<bool> reportStaleRiders() async {
+    try {
+      await SupabaseClientProvider.client.rpc('report_stale_riders');
+      return true;
+    } catch (e) {
+      final s = e.toString();
+      final missing = s.contains('PGRST202') ||
+          s.contains('42883') ||
+          s.contains('report_stale_riders');
+      if (missing) return false;
+      rethrow;
+    }
+  }
+
   Future<RentalLocation?> fetchLastLocationForRental(String rentalId) async {
     final row = await SupabaseClientProvider.client
         .from('rental_last_location')

@@ -9,6 +9,7 @@ import '../../services/kyc_repository.dart';
 import '../../theme/brand.dart';
 import '../../widgets/birthdate_picker.dart';
 import '../../widgets/user_portal_chrome.dart';
+import 'kyc_accepted_ids.dart';
 import 'kyc_face_match_panel.dart';
 import 'kyc_id_capture_screen.dart';
 import 'kyc_liveness_screen.dart';
@@ -611,7 +612,7 @@ class _IntroPage extends StatelessWidget {
           icon: Icons.badge_outlined,
           title: 'Photo of your ID',
           body:
-              'Line the card up in the frame. Use horizontal or vertical to match a government or student ID.',
+              'Use a school ID or a government ID. The next step lists every ID we accept. Line the card up in the frame, horizontal or vertical.',
         ),
         const SizedBox(height: 10),
         const _InfoTile(
@@ -750,13 +751,15 @@ class _IdPage extends StatelessWidget {
         ),
         const SizedBox(height: 6),
         Text(
-          'Place a school or government ID in the frame. Edges do not need to be perfect — as long as the printed face and name are readable.',
+          'Use one of the IDs below. Edges do not need to be perfect, as long as the printed face and name are readable.',
           style: theme.textTheme.bodyMedium?.copyWith(
             color: cs.onSurfaceVariant,
             height: 1.4,
           ),
         ),
         const SizedBox(height: 16),
+        const AcceptedIdsCard(),
+        const SizedBox(height: 14),
         PolishedSectionCard(
           child: bytes == null
               ? Padding(

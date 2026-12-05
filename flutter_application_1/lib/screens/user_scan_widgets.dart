@@ -95,10 +95,14 @@ class _DurationPickerSheet extends StatefulWidget {
   const _DurationPickerSheet({
     required this.bike,
     required this.ratePerHour,
+    this.initialMinutes,
   });
 
   final Bike bike;
   final double ratePerHour;
+
+  /// Time to show selected when the rider comes back from the rental rules.
+  final int? initialMinutes;
 
   @override
   State<_DurationPickerSheet> createState() => _DurationPickerSheetState();
@@ -116,7 +120,7 @@ class _DurationPickerSheetState extends State<_DurationPickerSheet> {
     (label: '8 hours', minutes: 480),
   ];
 
-  int _selectedMinutes = 60;
+  late int _selectedMinutes = widget.initialMinutes ?? 60;
 
   double get _cost => roundPeso((_selectedMinutes / 60.0) * _rate);
 
@@ -382,8 +386,8 @@ class _DurationPickerSheetState extends State<_DurationPickerSheet> {
               minimumSize: const Size.fromHeight(52),
             ),
             onPressed: () => Navigator.of(context).pop(_selectedMinutes),
-            icon: const Icon(Icons.send_rounded),
-            label: const Text('Request rental'),
+            icon: const Icon(Icons.arrow_forward_rounded),
+            label: const Text('Continue'),
           ),
           const SizedBox(height: 10),
           OutlinedButton(

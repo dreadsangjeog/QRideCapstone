@@ -40,6 +40,14 @@ class _HistoryCard extends StatelessWidget {
     final cost = r.actualCost ?? r.estimatedCost;
     final penalty = r.penaltyFee ?? 0.0;
 
+    void openInvoice() {
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => RentalInvoiceScreen(rentalId: r.id),
+        ),
+      );
+    }
+
     return PolishedSectionCard(
       child: IntrinsicHeight(
         child: Row(
@@ -132,7 +140,9 @@ class _HistoryCard extends StatelessWidget {
                         ),
                         _InfoChip(
                           icon: Icons.timer_outlined,
-                          label: durationLabel,
+                          label: r.wasExtended
+                              ? '$durationLabel (${bookedSplitLabel(r)})'
+                              : durationLabel,
                         ),
                         if (cost != null && isEnded)
                           _InfoChip(
@@ -148,6 +158,21 @@ class _HistoryCard extends StatelessWidget {
                           ),
                       ],
                     ),
+                    if (isEnded) ...[
+                      const SizedBox(height: 6),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: TextButton.icon(
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size(0, 44),
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                          ),
+                          onPressed: openInvoice,
+                          icon: const Icon(Icons.receipt_long_outlined, size: 18),
+                          label: const Text('View invoice'),
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),

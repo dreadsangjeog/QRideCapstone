@@ -55,6 +55,8 @@ dependencies:
   shared_preferences: ^2.5.3
   excel: ^4.0.6
   tflite_flutter: ^0.12.1
+  pdf: ^3.12.0
+  printing: ^5.14.3
 
 dev_dependencies:
   flutter_test:

@@ -7,7 +7,9 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../services/notification_repository.dart';
 import '../services/notification_service.dart';
+import '../services/rental_extension_notice.dart';
 import 'notification_settings_screen.dart';
+import 'rental_invoice_screen.dart';
 
 /// Long-lived inbox listener + unread badge for rider or admin shells.
 class NotificationInboxController extends ChangeNotifier {
@@ -18,6 +20,10 @@ class NotificationInboxController extends ChangeNotifier {
   int unread = 0;
   bool _started = false;
   bool _disposed = false;
+
+  /// The newest inbox row. A screen that wants to show its own alert for
+  /// some types listens to this instead of opening a second inbox channel.
+  final latest = ValueNotifier<AppNotification?>(null);
 
   Future<void> start() async {
     if (_started) return;
@@ -43,7 +49,12 @@ class NotificationInboxController extends ChangeNotifier {
     if (_disposed) return;
     unread += 1;
     notifyListeners();
-    if (n.type == 'rental_five_min' || n.type == 'rental_overtime') {
+    latest.value = n;
+    // These types post their own alert when they happen, so the inbox row
+    // must not post a second one.
+    if (n.type == 'rental_five_min' ||
+        n.type == 'rental_overtime' ||
+        n.type == kRentalExtendedType) {
       return;
     }
     unawaited(NotificationService.showInboxBanner(n));
@@ -61,6 +72,7 @@ class NotificationInboxController extends ChangeNotifier {
     _disposed = true;
     _channel?.unsubscribe();
     _channel = null;
+    latest.dispose();
     super.dispose();
   }
 }
@@ -195,12 +207,30 @@ class _NotificationsInboxPanelState extends State<NotificationsInboxPanel> {
     await _reload();
   }
 
+  /// The ride an ended-rental alert is about, when it carries one.
+  String? _invoiceRentalId(AppNotification n) {
+    if (n.type != 'rental_ended') return null;
+    final id = n.data['rental_id']?.toString().trim();
+    return id == null || id.isEmpty ? null : id;
+  }
+
   Future<void> _open(AppNotification n) async {
     if (n.isUnread) {
       await _repo.markRead(n.id);
       await widget.onChanged?.call();
       if (mounted) setState(() => _future = _repo.fetchMine());
     }
+    final rentalId = _invoiceRentalId(n);
+    if (rentalId == null || !mounted) return;
+    final nav = Navigator.of(context, rootNavigator: true);
+    nav.pop();
+    unawaited(
+      nav.push(
+        MaterialPageRoute<void>(
+          builder: (_) => RentalInvoiceScreen(rentalId: rentalId),
+        ),
+      ),
+    );
   }
 
   IconData _iconFor(String type) {
@@ -214,6 +244,7 @@ class _NotificationsInboxPanelState extends State<NotificationsInboxPanel> {
       'kyc_rejected' => Icons.gpp_bad_outlined,
       'rental_five_min' => Icons.timer_outlined,
       'rental_overtime' => Icons.warning_amber_rounded,
+      'rental_extended' => Icons.more_time_rounded,
       'rider_offline' => Icons.signal_wifi_off_rounded,
       'rider_logout_active' => Icons.logout_rounded,
       _ => Icons.notifications_outlined,
@@ -342,7 +373,9 @@ class _NotificationsInboxPanelState extends State<NotificationsInboxPanel> {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          df.format(n.createdAt.toLocal()),
+                          _invoiceRentalId(n) == null
+                              ? df.format(n.createdAt.toLocal())
+                              : '${df.format(n.createdAt.toLocal())}  ·  Tap to view invoice',
                           style: theme.textTheme.labelSmall?.copyWith(
                             color: cs.onSurfaceVariant,
                           ),

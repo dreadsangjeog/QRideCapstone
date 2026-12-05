@@ -413,10 +413,14 @@ class _ActiveRentalsTabState extends State<_ActiveRentalsTab>
     final hourly = whole
         ? r.ratePerHour.toStringAsFixed(0)
         : r.ratePerHour.toStringAsFixed(2);
+    // An extended ride shows the time first requested and the time added.
+    final time = r.wasExtended
+        ? '${r.plannedMinutes}min (${r.baseMinutes} + ${r.extendedMinutes} extended)'
+        : '${r.plannedMinutes}min';
     if ((booked - quoted).abs() < 0.5) {
-      return '${r.plannedMinutes}min · ₱$hourly/hr';
+      return '$time · ₱$hourly/hr';
     }
-    return '${r.plannedMinutes}min · ${formatPeso(booked)} booked';
+    return '$time · ${formatPeso(booked)} booked';
   }
 
   @override
@@ -684,6 +688,7 @@ class _EndRentalDialogState extends State<_EndRentalDialog> {
     final now = DateTime.now();
     final charge = rentalChargeAt(r, now, widget.history);
     final overtimeMin = overtimeMinutesAt(r, now);
+    final split = slotSplit(r, widget.history, now: now);
     return AlertDialog(
       title: const Text('End rental?'),
       content: Column(
@@ -693,7 +698,17 @@ class _EndRentalDialogState extends State<_EndRentalDialog> {
           Text('Rider: ${widget.row.riderDisplay}'),
           Text('Bike: ${widget.row.bikeDisplay}'),
           const SizedBox(height: 10),
-          Text('Rental charge:  ${formatPeso(charge.base)}'),
+          if (r.wasExtended) ...[
+            Text(
+              'Base time (${formatRideDurationMinutes(r.baseMinutes.toDouble())}): '
+              '${formatPeso(split.base)}',
+            ),
+            Text(
+              'Extended time (${formatRideDurationMinutes(r.extendedMinutes.toDouble())}): '
+              '${formatPeso(split.extended)}',
+            ),
+          ] else
+            Text('Rental charge:  ${formatPeso(charge.base)}'),
           if (charge.penalty > 0)
             Text(
               'Penalty fee: ${formatPeso(charge.penalty)} '

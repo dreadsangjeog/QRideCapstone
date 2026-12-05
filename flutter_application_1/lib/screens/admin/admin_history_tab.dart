@@ -30,15 +30,19 @@ class _AdminHistoryTabState extends State<AdminHistoryTab>
     with AdminSilentReload, AutomaticKeepAliveClientMixin {
   @override
   bool get wantKeepAlive => true;
-  static const _filters = <({String label, String? status})>[
-    (label: 'All', status: null),
-    (label: 'Ended', status: 'ended'),
-    (label: 'Active', status: 'active'),
-    (label: 'Pending', status: 'pending'),
-    (label: 'Cancelled', status: 'cancelled'),
+  static const _filters = <({String label, String? status, bool overtime})>[
+    (label: 'All', status: null, overtime: false),
+    (label: 'Ended', status: 'ended', overtime: false),
+    (label: 'Active', status: 'active', overtime: false),
+    (label: 'Pending', status: 'pending', overtime: false),
+    (label: 'Cancelled', status: 'cancelled', overtime: false),
+    (label: 'Overtime', status: null, overtime: true),
   ];
 
   String? _statusFilter;
+
+  /// Shows only rides that ran past their booked time, ended or still out.
+  bool _overtimeOnly = false;
   List<RentalWithBike>? _rows;
   List<HourlyRateChange> _rateHistory = const [];
   Object? _error;
@@ -170,11 +174,13 @@ class _AdminHistoryTabState extends State<AdminHistoryTab>
                   for (final f in _filters)
                     ChoiceChip(
                       label: Text(f.label),
-                      selected: _statusFilter == f.status,
+                      selected: _statusFilter == f.status &&
+                          _overtimeOnly == f.overtime,
                       onSelected: (selected) {
                         if (!selected) return;
                         setState(() {
                           _statusFilter = f.status;
+                          _overtimeOnly = f.overtime;
                           _rows = null;
                           _error = null;
                         });
@@ -228,7 +234,15 @@ class _AdminHistoryTabState extends State<AdminHistoryTab>
         ],
       );
     }
-    final rows = _rows!;
+    // Overtime is worked out here, not in the query, because a ride still
+    // out joins the list the moment its booked time passes.
+    final now = DateTime.now();
+    final rows = _overtimeOnly
+        ? [
+            for (final row in _rows!)
+              if (hadOvertime(row.rental, now)) row,
+          ]
+        : _rows!;
     if (rows.isEmpty) {
       return ListView(
         children: [
@@ -245,7 +259,9 @@ class _AdminHistoryTabState extends State<AdminHistoryTab>
                   ),
                   const SizedBox(height: 12),
                   Text(
-                    'No rentals match this filter.',
+                    _overtimeOnly
+                        ? 'No ride has gone past its booked time.'
+                        : 'No rentals match this filter.',
                     style: theme.textTheme.titleSmall,
                   ),
                 ],
@@ -475,6 +491,21 @@ class _HistoryRentalCardState extends State<_HistoryRentalCard> {
                           fontWeight: FontWeight.w600,
                         ),
                       ),
+                      if (r.status != 'rejected' && r.status != 'cancelled') ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          'Booked ${formatRideDurationMinutes(r.plannedMinutes.toDouble())}: '
+                          '${bookedSplitLabel(r)}',
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: r.wasExtended
+                                ? cs.onSurface
+                                : cs.onSurfaceVariant,
+                            fontWeight: r.wasExtended
+                                ? FontWeight.w700
+                                : FontWeight.w500,
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -613,11 +644,32 @@ class _HistoryRentalCardState extends State<_HistoryRentalCard> {
                                 : 'None (on time or early)',
                           ),
                           const SizedBox(height: 6),
-                          _Line(
-                            icon: Icons.payments_outlined,
-                            label: 'Base (planned slot)',
-                            value: formatPeso(base),
-                          ),
+                          if (r.wasExtended) ...[
+                            _Line(
+                              icon: Icons.payments_outlined,
+                              label: 'Base time',
+                              value:
+                                  '${formatRideDurationMinutes(r.baseMinutes.toDouble())}  ·  ${formatPeso(slotSplit(r, widget.rateHistory, now: endOrNow).base)}',
+                            ),
+                            const SizedBox(height: 6),
+                            _Line(
+                              icon: Icons.more_time_rounded,
+                              label: 'Extended time',
+                              value:
+                                  '${formatRideDurationMinutes(r.extendedMinutes.toDouble())}  ·  ${formatPeso(slotSplit(r, widget.rateHistory, now: endOrNow).extended)}',
+                            ),
+                            const SizedBox(height: 6),
+                            _Line(
+                              icon: Icons.summarize_outlined,
+                              label: 'Booked time charge',
+                              value: formatPeso(base),
+                            ),
+                          ] else
+                            _Line(
+                              icon: Icons.payments_outlined,
+                              label: 'Base (planned slot)',
+                              value: formatPeso(base),
+                            ),
                           if (showDbBilling &&
                               (storedPen != null ||
                                   storedTotal != null)) ...[

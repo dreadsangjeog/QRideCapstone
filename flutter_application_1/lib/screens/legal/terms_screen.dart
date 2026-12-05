@@ -28,7 +28,7 @@ class TermsScreen extends StatelessWidget {
   }
 }
 
-const _lastUpdated = 'October 2026';
+const _lastUpdated = 'December 2026';
 
 class _Highlight {
   const _Highlight(this.icon, this.title, this.body);
@@ -102,9 +102,10 @@ const _sections = <_Section>[
     summary: 'From scanning the bike to bringing it back',
     points: [
       'Scan the QR code on the bike or type its code, then choose a time from 30 minutes to 8 hours.',
+      'After you choose a time, you read and agree to the rental rules before the request is sent. The time you agreed is saved with the request.',
       'Your request waits for staff approval. You can cancel it while it is still pending.',
       'The timer starts when staff approve. From your request until staff end the ride, the bike is your responsibility.',
-      'Before your booked time ends you can add time, at least 15 minutes at a time. Once overtime starts, the ride can no longer be extended.',
+      'Before your booked time ends you can add time, at least 15 minutes at a time. You confirm each extension, and your ride screen shows the time you first requested and the time you added. Once overtime starts, the ride can no longer be extended.',
       'You cannot end a ride yourself. Bring the bike back so staff can end it.',
     ],
   ),
@@ -118,6 +119,7 @@ const _sections = <_Section>[
       'After the booked time ends, overtime is charged at 1.5× the hourly rate.',
       'Amounts that are not a whole peso, including penalties, are rounded to the nearest peso.',
       'You see the amount before you send a request and on your ride screen. Staff record it when they end the ride. QRide never charges a card.',
+      'When staff end the ride you get an invoice that lists base time, extended time, any overtime, and the total. You can open it again from History and save it as a PDF.',
       'If staff change the hourly rate, ended rentals keep their recorded amount. New requests use the new rate, and an open ride uses it for the rest of the booked time and any overtime.',
     ],
   ),
@@ -140,6 +142,7 @@ const _sections = <_Section>[
     summary: 'How staff confirm it is really you',
     points: [
       'You submit your name, birthdate, a photo of your ID, and a live face check with a front view and side turns.',
+      'Accepted IDs are a school ID for the current school year, or one of these government IDs: National ID, driver’s license, passport, UMID, SSS ID, PRC ID, Postal ID, or Voter’s ID.',
       'Staff review them before verifying your account. If something does not match, you can submit again.',
       'These images are stored privately. They are used only to confirm who you are and to help recover a bike that is not returned.',
     ],
@@ -161,7 +164,7 @@ const _sections = <_Section>[
     title: 'Alerts',
     summary: 'What QRide tells you, and what staff see',
     points: [
-      'You get alerts when staff approve or decline a request, when about 5 minutes are left, when overtime starts, and when your ride record is ready.',
+      'You get alerts when staff approve or decline a request, when you extend your time, when about 5 minutes are left, when overtime starts, and when your invoice is ready.',
       'Staff are notified if you log out during an open rental, or if the bike’s location stops updating.',
       'You can turn off alert sound, vibration, or on-screen banners from the menu → Notification settings, or from Profile. Your inbox still keeps every alert.',
     ],
@@ -173,6 +176,9 @@ const _sections = <_Section>[
     points: [
       'Ride safely and follow campus traffic rules.',
       'Only you may ride the bike you rented. Do not lend it to anyone or let anyone use your account.',
+      'You pay for any damage you cause to the bike during your rental. QRide and the bike owner are not responsible for it.',
+      'If you have an accident, you are responsible for yourself and for the cost of repairing the bike.',
+      'Keep location (GPS) and internet on for the whole ride.',
       'Tell staff right away about damage, a flat tire, or an accident.',
       'Do not log out while a request is pending or a ride is active. Staff are notified and may review your ID documents and last known location. Leaving QRide or locking the phone is not logging out.',
       'Staff may decline a request or end a ride if these rules are not followed.',

@@ -17,6 +17,7 @@ import '../utils/peso.dart';
 import '../utils/network_errors.dart';
 import '../widgets/qride_brand.dart';
 import '../widgets/user_portal_chrome.dart';
+import 'rental_consent_screen.dart';
 
 part 'user_scan_helpers.dart';
 part 'user_scan_widgets.dart';
@@ -353,8 +354,8 @@ class _UserScanScreenState extends State<UserScanScreen>
       return;
     }
 
-    // 2. Show duration picker + cost summary.
-    final planned = await _showDurationPicker(bike);
+    // 2. Time choice and cost, then the rental rules.
+    final planned = await _chooseTimeAndAgree(bike);
     if (planned == null || !mounted) {
       await _restartScannerIfNeeded();
       return;
@@ -388,6 +389,7 @@ class _UserScanScreenState extends State<UserScanScreen>
       final rentalId = await _rentalRepo.requestRental(
         bikeId: bike.id,
         plannedMinutes: planned,
+        consent: true,
       );
       await _armApprovalWatcher(rentalId);
       if (!mounted) return;
@@ -422,18 +424,55 @@ class _UserScanScreenState extends State<UserScanScreen>
     }
   }
 
+  /// The time choice, then the rental rules. "Change time" on the rules
+  /// reopens the time choice with the same time selected.
+  ///
+  /// Returns the minutes the rider agreed to, or null if they left.
+  Future<int?> _chooseTimeAndAgree(Bike bike) async {
+    final rate = await _rentalRepo.fetchHourlyRate();
+    final label = bike.label?.trim() ?? '';
+    int? chosen;
+    while (mounted) {
+      final picked = await _showDurationPicker(
+        bike,
+        rate,
+        initialMinutes: chosen,
+      );
+      if (picked == null || !mounted) return null;
+      chosen = picked;
+      final agreed = await Navigator.of(context).push<bool>(
+        MaterialPageRoute(
+          builder: (_) => RentalConsentScreen(
+            bikeName: label.isNotEmpty ? label : 'Bike ${bike.code}',
+            bikeCode: bike.code,
+            plannedMinutes: picked,
+            ratePerHour: rate,
+          ),
+        ),
+      );
+      if (agreed == true) return picked;
+    }
+    return null;
+  }
+
   /// Shows a bottom sheet for the rider to choose rental duration.
   /// Returns the chosen number of minutes, or null if cancelled.
-  Future<int?> _showDurationPicker(Bike bike) async {
-    final rate = await _rentalRepo.fetchHourlyRate();
-    if (!mounted) return null;
+  Future<int?> _showDurationPicker(
+    Bike bike,
+    double rate, {
+    int? initialMinutes,
+  }) {
     return showModalBottomSheet<int>(
       context: context,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
-      builder: (ctx) => _DurationPickerSheet(bike: bike, ratePerHour: rate),
+      builder: (ctx) => _DurationPickerSheet(
+        bike: bike,
+        ratePerHour: rate,
+        initialMinutes: initialMinutes,
+      ),
     );
   }
 
